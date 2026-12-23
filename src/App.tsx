@@ -1,219 +1,339 @@
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { supabase } from "./lib/supabase";
 
-type Task = {
-  id: number;
-  title: string;
-  person: string;
-  points: number;
-  done: boolean;
+type UserHousehold = {
+  household_id: string;
+  role: string;
 };
 
 export default function App() {
-  const [tab, setTab] = useState("Today");
+  const [session, setSession] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [name, setName] = useState("Together at Home");
+  const [inviteCode, setInviteCode] = useState("");
+  const [household, setHousehold] =
+    useState<UserHousehold | null>(null);
+  const [invite, setInvite] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
 
-  const [tasks, setTasks] = useState<Task[]>([
-    { id: 1, title: "Unload dishwasher", person: "You", points: 5, done: false },
-    { id: 2, title: "Take out garbage", person: "Husband", points: 5, done: false },
-    { id: 3, title: "Complete laundry", person: "You", points: 15, done: false },
-    { id: 4, title: "Vacuum living room", person: "Husband", points: 10, done: false },
-    { id: 5, title: "Clean bathrooms", person: "Husband", points: 15, done: false }
-  ]);
+  useEffect(() => {
+    let mounted = true;
 
-  const [newTask, setNewTask] = useState("");
-  const [youPoints, setYouPoints] = useState(0);
-  const [husbandPoints, setHusbandPoints] = useState(0);
+    supabase.auth.getSession().then(({ data }) => {
+      if (mounted) {
+        setSession(data.session);
+        setLoading(false);
+      }
+    });
 
-  const completed = tasks.filter(t => t.done).length;
+    const { data: listener } =
+      supabase.auth.onAuthStateChange((_event, session) => {
+        setSession(session);
+      });
 
-  function completeTask(task: Task) {
-    if (task.done) return;
+    return () => {
+      mounted = false;
+      listener.subscription.unsubscribe();
+    };
+  }, []);
 
-    setTasks(old =>
-      old.map(t => t.id === task.id ? { ...t, done: true } : t)
-    );
+  useEffect(() => {
+    if (!session?.user) {
+      setHousehold(null);
+      return;
+    }
 
-    if (task.person === "You") {
-      setYouPoints(p => p + task.points);
-    } else {
-      setHusbandPoints(p => p + task.points);
+    let active = true;
+
+    async function loadHousehold() {
+      const { data, error } = await supabase
+        .from("household_members")
+        .select("household_id,role")
+        .eq("user_id", session.user.id)
+        .maybeSingle();
+
+      if (!active) return;
+
+      if (error) {
+        setMessage(error.message);
+        return;
+      }
+
+      setHousehold(data);
+    }
+
+    loadHousehold();
+
+    return () => {
+      active = false;
+    };
+  }, [session]);
+
+  async function authenticate(register: boolean) {
+    setBusy(true);
+    setMessage("");
+
+    try {
+      const result = register
+        ? await supabase.auth.signUp({
+            email: email.trim(),
+            password
+          })
+        : await supabase.auth.signInWithPassword({
+            email: email.trim(),
+            password
+          });
+
+      if (result.error) throw result.error;
+
+      if (register && !result.data.session) {
+        setMessage(
+          "Account created! Please check your email and confirm your address before signing in."
+        );
+      } else {
+        setMessage("Welcome to Together at Home!");
+      }
+    } catch (error: any) {
+      setMessage(error.message || "Something went wrong.");
+    } finally {
+      setBusy(false);
     }
   }
 
-  function addTask() {
-    if (!newTask.trim()) return;
+  async function createHousehold() {
+    setBusy(true);
+    setMessage("");
 
-    setTasks(old => [
-      ...old,
-      {
-        id: Date.now(),
-        title: newTask.trim(),
-        person: "You",
-        points: 5,
-        done: false
-      }
-    ]);
+    try {
+      const { data, error } = await supabase.rpc(
+        "create_household",
+        { p_name: name.trim() || "Together at Home" }
+      );
 
-    setNewTask("");
+      if (error) throw error;
+
+      setInvite(data.invite_code);
+
+      const { data: membership } = await supabase
+        .from("household_members")
+        .select("household_id,role")
+        .eq("user_id", session.user.id)
+        .maybeSingle();
+
+      setHousehold(membership);
+      setMessage("Your household has been created!");
+    } catch (error: any) {
+      setMessage(error.message || "Could not create household.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function joinHousehold() {
+    setBusy(true);
+    setMessage("");
+
+    try {
+      const { error } = await supabase.rpc("join_household", {
+        p_invite_code: inviteCode.trim()
+      });
+
+      if (error) throw error;
+
+      const { data } = await supabase
+        .from("household_members")
+        .select("household_id,role")
+        .eq("user_id", session.user.id)
+        .maybeSingle();
+
+      setHousehold(data);
+      setMessage("You've joined your shared household!");
+    } catch (error: any) {
+      setMessage(error.message || "Could not join household.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (loading) {
+    return <main className="content-card">Loading Together at Home...</main>;
+  }
+
+  if (!session) {
+    return (
+      <main className="app">
+        <header className="header">
+          <div>
+            <div className="brand">TOGETHER AT HOME</div>
+            <h1>Our Home ❤️</h1>
+            <p>Two people. One shared plan.</p>
+          </div>
+          <div className="home-icon">🏡</div>
+        </header>
+
+        <section className="content-card">
+          <h2>Welcome home!</h2>
+          <p className="muted">
+            Sign in or create your personal household account.
+          </p>
+
+          <label>Email address</label>
+          <input
+            type="email"
+            autoComplete="email"
+            value={email}
+            onChange={e => setEmail(e.target.value)}
+            placeholder="you@example.com"
+          />
+
+          <label>Password</label>
+          <input
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={e => setPassword(e.target.value)}
+            placeholder="At least 8 characters"
+          />
+
+          <button
+            className="primary-button"
+            disabled={busy || !email.trim() || password.length < 8}
+            onClick={() => authenticate(false)}
+          >
+            {busy ? "Please wait..." : "Sign in"}
+          </button>
+
+          <button
+            className="secondary-button"
+            disabled={busy || !email.trim() || password.length < 8}
+            onClick={() => authenticate(true)}
+          >
+            Create my account
+          </button>
+
+          <p className="muted">
+            Your account is private. Your partner will have their own login.
+          </p>
+          {message && <p role="status">{message}</p>}
+        </section>
+      </main>
+    );
+  }
+
+  if (!household) {
+    return (
+      <main className="app">
+        <header className="header">
+          <div>
+            <div className="brand">TOGETHER AT HOME</div>
+            <h1>Welcome home ❤️</h1>
+            <p>Let's set up your shared household.</p>
+          </div>
+          <div className="home-icon">🏡</div>
+        </header>
+
+        <section className="content-card">
+          <h2>Create your household</h2>
+          <p className="muted">
+            Start your household and invite your husband.
+          </p>
+
+          <label>Household name</label>
+          <input
+            value={name}
+            onChange={e => setName(e.target.value)}
+          />
+
+          <button
+            className="primary-button"
+            disabled={busy}
+            onClick={createHousehold}
+          >
+            Create our household
+          </button>
+        </section>
+
+        <section className="content-card">
+          <h2>Already have an invitation?</h2>
+          <p className="muted">
+            Enter the invitation code your partner shared with you.
+          </p>
+
+          <input
+            value={inviteCode}
+            onChange={e => setInviteCode(e.target.value)}
+            placeholder="Invitation code"
+          />
+
+          <button
+            className="primary-button"
+            disabled={busy || !inviteCode.trim()}
+            onClick={joinHousehold}
+          >
+            Join household
+          </button>
+
+          {message && <p role="status">{message}</p>}
+        </section>
+
+        <button
+          className="secondary-button"
+          onClick={() => supabase.auth.signOut()}
+        >
+          Sign out
+        </button>
+      </main>
+    );
   }
 
   return (
-    <div className="app">
+    <main className="app">
       <header className="header">
         <div>
           <div className="brand">TOGETHER AT HOME</div>
           <h1>Our Home ❤️</h1>
-          <p>Two people. One shared plan.</p>
+          <p>Your shared household is connected!</p>
         </div>
         <div className="home-icon">🏡</div>
       </header>
 
-      <main>
-        <section className="welcome">
-          <h2>Welcome home!</h2>
-          <p>A little teamwork makes a happy home.</p>
-        </section>
+      <section className="content-card">
+        <h2>Household successfully created!</h2>
+        <p>
+          Your account is connected to your shared household.
+        </p>
+        <p className="muted">
+          Household role: {household.role}
+        </p>
 
-        <section className="score-grid">
-          <div className="score-card">
-            <span>Your points</span>
-            <strong>{youPoints} ⭐</strong>
-          </div>
-          <div className="score-card">
-            <span>Husband's points</span>
-            <strong>{husbandPoints} ⭐</strong>
-          </div>
-        </section>
-
-        <section className="progress-card">
-          <div className="section-heading">
-            <h3>Household progress</h3>
-            <span>{completed}/{tasks.length} completed</span>
-          </div>
-          <div className="progress-track">
-            <div
-              className="progress-fill"
-              style={{
-                width: `${tasks.length ? completed / tasks.length * 100 : 0}%`
-              }}
-            />
-          </div>
-        </section>
-
-        <nav className="navigation">
-          {["Today", "Calendar", "Rewards", "Inventory"].map(item => (
+        {invite && (
+          <>
+            <h3>Invite your husband</h3>
+            <p>Share this private invitation code with him:</p>
+            <strong className="invite-code">{invite}</strong>
             <button
-              key={item}
-              className={tab === item ? "nav-button active" : "nav-button"}
-              onClick={() => setTab(item)}
+              className="primary-button"
+              onClick={() =>
+                navigator.clipboard.writeText(invite)
+              }
             >
-              {item === "Today" && "✓"}
-              {item === "Calendar" && "▦"}
-              {item === "Rewards" && "★"}
-              {item === "Inventory" && "⌂"}
-              <span>{item}</span>
+              Copy invitation code
             </button>
-          ))}
-        </nav>
-
-        {tab === "Today" && (
-          <section className="content-card">
-            <h2>Today's chores</h2>
-            <p className="muted">Working together, one task at a time.</p>
-
-            {tasks.map(task => (
-              <div className="task-row" key={task.id}>
-                <button
-                  className={task.done ? "check done" : "check"}
-                  onClick={() => completeTask(task)}
-                  disabled={task.done}
-                >
-                  {task.done ? "✓" : ""}
-                </button>
-
-                <div className="task-info">
-                  <strong className={task.done ? "finished" : ""}>
-                    {task.title}
-                  </strong>
-                  <small>{task.person} · {task.points} points</small>
-                </div>
-
-                <span className="task-status">
-                  {task.done ? "Done" : "To do"}
-                </span>
-              </div>
-            ))}
-
-            <div className="add-task">
-              <h3>Add a household chore</h3>
-              <input
-                value={newTask}
-                onChange={e => setNewTask(e.target.value)}
-                placeholder="Enter a new chore..."
-              />
-              <button className="primary-button" onClick={addTask}>
-                + Add chore
-              </button>
-            </div>
-          </section>
+          </>
         )}
+      </section>
 
-        {tab === "Calendar" && (
-          <section className="content-card">
-            <h2>Our calendar 📅</h2>
-            <p>Household schedule</p>
-            {["Monday – Kitchen tidy", "Wednesday – Garbage and recycling",
-              "Thursday – Laundry", "Saturday – Bathrooms and floors",
-              "Sunday – Weekly household check-in"].map(day => (
-                <div className="simple-row" key={day}>{day}</div>
-              ))}
-            <p className="muted">Calendar integration coming next.</p>
-          </section>
-        )}
-
-        {tab === "Rewards" && (
-          <section className="content-card">
-            <h2>Our reward shop 🎁</h2>
-            {[
-              ["Choose movie night", 50],
-              ["Choose takeout", 100],
-              ["Date night", 150],
-              ["Afternoon off chores", 200]
-            ].map(([name, cost]) => (
-              <div className="simple-row" key={name}>
-                <strong>{name}</strong>
-                <span>{cost} points</span>
-              </div>
-            ))}
-            <p className="muted">Rewards are agreed together.</p>
-          </section>
-        )}
-
-        {tab === "Inventory" && (
-          <section className="content-card">
-            <h2>Household inventory 🛒</h2>
-            {[
-              "Laundry detergent",
-              "Dishwasher tablets",
-              "Paper towels",
-              "Garbage bags",
-              "Light bulbs",
-              "Water filters"
-            ].map(item => (
-              <div className="simple-row" key={item}>
-                {item}
-                <span>In stock</span>
-              </div>
-            ))}
-            <p className="muted">Shared shopping lists coming next.</p>
-          </section>
-        )}
-
-        <footer>
-          <p>Made with ❤️ for our home.</p>
-          <small>Together at Home</small>
-        </footer>
-      </main>
-    </div>
+      <button
+        className="secondary-button"
+        onClick={() => supabase.auth.signOut()}
+      >
+        Sign out
+      </button>
+    </main>
   );
 }
+
